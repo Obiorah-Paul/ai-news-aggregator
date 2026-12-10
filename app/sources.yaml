@@ -1,0 +1,6 @@
+# Sources the aggregator collects from.
+# YouTube: give each channel as an @handle, a channel URL, or a UC... channel ID.
+youtube:
+  - channel: "@OpenAI"
+  - channel: "@anthropic-ai"
+  - channel: "@googledeepmind"
