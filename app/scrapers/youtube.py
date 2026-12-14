@@ -189,7 +189,3 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-
-if __name__ == "__main__":
-    with make_client() as client:
-        get_latest_videos(channel_id="UCXZCJLdBC09xxGZ6gcdrc6A", client=client, hours=200)
