@@ -7,7 +7,7 @@ A Python project that collects the latest AI news in one place. Every day it wil
 3. use Claude (Anthropic's AI model) to summarise each item and write a short daily digest, tailored to the topics you care about;
 4. email that digest to you, with a link to every original source.
 
-The project is being built step by step. Right now the **YouTube scraper** works; the other parts are planned (see [Project status](#project-status)).
+The project is being built step by step. Right now the **YouTube scraper** and the **transcript service** work; the other parts are planned (see [Project status](#project-status)).
 
 ---
 
@@ -30,7 +30,7 @@ Collect  ──►  Store  ──►  Summarise  ──►  Digest  ──►  E
 ## Project status
 
 - ✅ **YouTube scraper**: finds recent videos from a list of channels and can fetch their transcripts
-- ⬜ Transcript service by video ID (next up)
+- ✅ **Transcript service**: gets the plain-text transcript of any video from its video ID
 - ⬜ Blog scraper (OpenAI, Anthropic, …)
 - ⬜ Database (Postgres running in Docker)
 - ⬜ AI agent: summaries and daily digest with Claude
@@ -123,6 +123,52 @@ All the code is in `app/scrapers/youtube.py`, split into small functions:
 
 ---
 
+## Usage: getting a video's transcript
+
+The transcript service takes one YouTube video ID and prints that video's transcript as plain text. It lives in `app/services/youtube_transcript.py`.
+
+**What's a video ID?** It's the 11 characters after `watch?v=` in a video's URL:
+
+```
+https://www.youtube.com/watch?v=8Goad9DKtM0   →   8Goad9DKtM0
+```
+
+Run it from the project's root folder:
+
+```bash
+uv run python -m app.services.youtube_transcript 8Goad9DKtM0
+```
+
+Example output (the first few lines):
+
+```
+Decisions API is all about making the best decision
+with the highest confidence you can
+as quickly as possible.
+Take support.
+Is this request about billing,
+```
+
+### Using it from your own code
+
+```python
+from app.services.youtube_transcript import get_transcript
+
+text = get_transcript("8Goad9DKtM0")
+print(text)
+```
+
+`get_transcript` uses the [`youtube-transcript-api`](https://pypi.org/project/youtube-transcript-api/) package and fetches the English transcript by default. If a video has no transcript, it raises an error instead of returning text, so your code can decide what to do. Common errors:
+
+| Error | Meaning |
+|---|---|
+| `TranscriptsDisabled` | The video's owner turned captions off |
+| `NoTranscriptFound` | There's no transcript in the requested language |
+| `VideoUnavailable` | The ID is wrong, or the video is private or deleted |
+| `IpBlocked` / `RequestBlocked` | YouTube is temporarily blocking your requests (see [Known limitations](#known-limitations)) |
+
+---
+
 ## Project structure
 
 ```
@@ -132,7 +178,8 @@ ai-news-aggregator/
 │   │   └── youtube.py      # YouTube scraper (working)
 │   ├── sources.yaml        # the list of YouTube channels to follow
 │   ├── db/                 # (planned) database models and setup
-│   ├── services/           # (planned) the daily pipeline: collect, summarise, digest
+│   ├── services/           # the daily pipeline: collect, summarise, digest
+│   │   └── youtube_transcript.py  # transcript of a video by its ID (working)
 │   ├── prompts/            # (planned) prompts for the AI agent
 │   └── mailer/
 │       └── templates/      # (planned) email sending and the digest's email template
@@ -145,43 +192,18 @@ ai-news-aggregator/
 ## Known limitations
 
 - **Only the 15 newest videos.** YouTube's RSS feed lists a channel's 15 most recent uploads. For a daily run that's plenty, but with a long look-back window (`--hours 168` or more) a busy channel can have older videos missing.
-- **Transcript rate limits.** YouTube blocks transcript requests if you make too many in a short time, and you'll see `no transcript for <id>: IpBlocked`. The block usually lifts after a few hours. Avoid using `--transcripts` with a long look-back window. Servers in the cloud get blocked more often than home connections.
+- **Transcript rate limits.** YouTube blocks transcript requests if you make too many in a short time, and you'll see `no transcript for <id>: IpBlocked`. The block usually lifts after a few hours. Avoid using `--transcripts` with a long look-back window. The same limit applies to the transcript service. Servers in the cloud get blocked more often than home connections.
 - **Some transcripts aren't useful.** A video with only music comes back as `[music] [music] …`.
 - **YouTube Shorts are included.** Their links contain `/shorts/`.
 
 ## Roadmap
 
-1. **Transcript service**: get the transcript of any video from its video ID.
-2. **Blog scraper**: collect new posts from AI blogs, through their RSS feed when they have one, and by reading the web page when they don't.
-3. **Database**: a Postgres database running in a Docker container inside the project, with tables for sources, articles and digests.
-4. **AI agent** (`app/agent/`): Claude summarises each new article, then writes the daily digest. A system prompt describes your interests, so the digest leads with what matters to you.
-5. **Email**: send the digest to your inbox through Gmail.
-6. **Deployment**: run the whole pipeline once a day on [Render](https://render.com).
+1. **Blog scraper**: collect new posts from AI blogs, through their RSS feed when they have one, and by reading the web page when they don't.
+2. **Database**: a Postgres database running in a Docker container inside the project, with tables for sources, articles and digests.
+3. **AI agent** (`app/agent/`): Claude summarises each new article, then writes the daily digest. A system prompt describes your interests, so the digest leads with what matters to you.
+4. **Email**: send the digest to your inbox through Gmail.
+5. **Deployment**: run the whole pipeline once a day on [Render](https://render.com).
 
 ---
 
 ## Notes
-
-
-uv add alembic youtube-transcript-api   # migrations before deploying; video transcripts
-uv add --dev ruff pytest                # linting and tests
-
-
-In app/scrapers/youtube.py, running the file directly fails with:
-
-TypeError: get_latest_videos() missing 1 required positional argument: 'client'
-
-It's raised by the call at line 194 inside the `if __name__ == "__main__":` block:
-    get_latest_videos(channel_id="UCXZCJLdBC09xxGZ6gcdrc6A", hours=24)
-
-Please:
-1. Read the get_latest_videos definition and find out what `client` is and where it's created elsewhere in the project.
-2. Fix the __main__ block so it creates the client the same way the rest of the app does and passes it in. Don't change the function's signature unless the codebase clearly expects client to be optional.
-3. Check for any other calls to get_latest_videos in the project that are also missing `client`, and fix those the same way.
-4. Run `python app/scrapers/youtube.py` to confirm it finishes without errors.
-
-Keep the changes minimal and show me the diff.
-
-
-Great, perfect. This now works. What I now want to create is a surface inside the service folder where we can take a youtube video URL or a YouTube video ID. And then let's actually just do it for the video ID that's easier, And I want to get the transcript in text format that we're going to use the YouTube Transcript API for that. And let's try and implement a very clean and minimal version of this.
-Example output
