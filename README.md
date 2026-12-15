@@ -7,7 +7,7 @@ A Python project that collects the latest AI news in one place. Every day it wil
 3. use Claude (Anthropic's AI model) to summarise each item and write a short daily digest, tailored to the topics you care about;
 4. email that digest to you, with a link to every original source.
 
-The project is being built step by step. Right now the **YouTube scraper** works, including transcripts; the other parts are planned (see [Project status](#project-status)).
+The project is being built step by step. Right now the **YouTube scraper** (including transcripts) and the **OpenAI news scraper** work; the other parts are planned (see [Project status](#project-status)).
 
 ---
 
@@ -21,7 +21,7 @@ Collect  ──►  Store  ──►  Summarise  ──►  Digest  ──►  E
 
 | Step | What happens | Status |
 |---|---|---|
-| Collect | Find new YouTube videos and blog posts from the last 24 hours | YouTube ✅ · Blogs ⬜ |
+| Collect | Find new YouTube videos and blog posts from the last 24 hours | YouTube ✅ · OpenAI ✅ · Anthropic ⬜ |
 | Store | Save sources and articles in a Postgres database | ⬜ planned |
 | Summarise | Write a short summary of each new article | ⬜ planned |
 | Digest | Pick the most relevant items and write the daily digest | ⬜ planned |
@@ -31,7 +31,9 @@ Collect  ──►  Store  ──►  Summarise  ──►  Digest  ──►  E
 
 - ✅ **YouTube scraper**: finds recent videos from a list of channels and can fetch their transcripts
 - ✅ **Video transcripts**: get the plain-text transcript of any video from its video ID (part of the YouTube scraper)
-- ⬜ Blog scraper (OpenAI, Anthropic)
+- ✅ **OpenAI news scraper**: finds recent posts on [openai.com/news](https://openai.com/news) through its RSS feed (title, link, date, description, category)
+- ⬜ Full article text for OpenAI posts (the feed only has a one-line description)
+- ⬜ Anthropic blog scraper
 - ⬜ Database (Postgres running in Docker)
 - ⬜ AI agent: summaries and daily digest with Claude
 - ⬜ Email delivery
@@ -195,13 +197,63 @@ print(transcript.text)
 
 ---
 
+## Usage: the OpenAI news scraper
+
+This scraper reads OpenAI's news feed, [openai.com/news/rss.xml](https://openai.com/news/rss.xml), and lists the posts published in a time window. It needs no setup.
+
+Run it from the project's root folder:
+
+```bash
+# Posts published in the last 24 hours (the default)
+uv run python -m app.scrapers.openai
+
+# A different look-back window, in hours (168 = 7 days)
+uv run python -m app.scrapers.openai --hours 168
+```
+
+Example output:
+
+```
+3 article(s) in the last 24 hours
+
+- 2026-12-15 08:00 UTC | - | How Meesho lets AI clear low-risk pull requests
+  https://openai.com/business/customer-stories/meesho-code-review-codex
+- 2026-12-15 06:00 UTC | Company | AI use is accelerating. So is the gap between companies.
+  https://openai.com/index/enterprise-ai-in-2027
+```
+
+The second column is the post's category (`Product`, `Company`, …), or `-` when the post has none.
+
+### Using it from your own code
+
+```python
+from app.scrapers.openai import OpenAIScraper
+
+articles = OpenAIScraper().get_articles(hours=24)   # list of OpenAIArticle, newest first
+for article in articles:
+    print(article.title, article.url)
+```
+
+Each article is an `OpenAIArticle` (a Pydantic model) with these fields:
+
+| Field | What it holds |
+|---|---|
+| `title` | The post's title |
+| `url` | Link to the post |
+| `description` | A one-line summary of the post (not the full text) |
+| `published_at` | When it was published, in UTC |
+| `category` | `Product`, `Company`, `Research`… or `None` |
+
+---
+
 ## Project structure
 
 ```
 ai-news-aggregator/
 ├── app/
 │   ├── scrapers/
-│   │   └── youtube.py      # YouTubeScraper: recent videos and transcripts (working)
+│   │   ├── youtube.py      # YouTubeScraper: recent videos and transcripts (working)
+│   │   └── openai.py       # OpenAIScraper: recent posts from openai.com/news (working)
 │   ├── sources.yaml        # the list of YouTube channels to follow
 │   ├── db/                 # (planned) database models and setup
 │   ├── services/           # (planned) the daily pipeline: collect, summarise, digest
@@ -220,10 +272,12 @@ ai-news-aggregator/
 - **Transcript rate limits.** YouTube blocks transcript requests if you make too many in a short time, and you'll see `no transcript for <id>: IpBlocked`. The block usually lifts after a few hours. Avoid using `--transcripts` with a long look-back window. The same limit applies to `--video` and `get_transcript`. Servers in the cloud get blocked more often than home connections.
 - **Some transcripts aren't useful.** A video with only music comes back as `[music] [music] …`.
 - **YouTube Shorts are included.** Their links contain `/shorts/`.
+- **OpenAI posts have no full text yet.** The feed gives only a one-line description of each post. Getting the article body means reading the post's web page, which is the next step.
+- **The OpenAI feed is large.** It lists every post OpenAI has published (1,400+, about 900 KB), so each run downloads the whole feed and keeps only the recent posts.
 
 ## Roadmap
 
-1. **Blog scraper**: collect new posts from AI blogs, through their RSS feed when they have one, and by reading the web page when they don't.
+1. **Blog scrapers**: get the full text of OpenAI posts from their web pages, then add the Anthropic blog (RSS feed if it has one, the web page if not).
 2. **Database**: a Postgres database running in a Docker container inside the project, with tables for sources, articles and digests.
 3. **AI agent** (`app/agent/`): Claude summarises each new article, then writes the daily digest. A system prompt describes your interests, so the digest leads with what matters to you.
 4. **Email**: send the digest to your inbox through Gmail.
