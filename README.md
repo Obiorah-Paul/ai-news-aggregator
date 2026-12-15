@@ -7,7 +7,7 @@ A Python project that collects the latest AI news in one place. Every day it wil
 3. use Claude (Anthropic's AI model) to summarise each item and write a short daily digest, tailored to the topics you care about;
 4. email that digest to you, with a link to every original source.
 
-The project is being built step by step. Right now the **YouTube scraper** and the **transcript service** work; the other parts are planned (see [Project status](#project-status)).
+The project is being built step by step. Right now the **YouTube scraper** works, including transcripts; the other parts are planned (see [Project status](#project-status)).
 
 ---
 
@@ -30,8 +30,8 @@ Collect  ──►  Store  ──►  Summarise  ──►  Digest  ──►  E
 ## Project status
 
 - ✅ **YouTube scraper**: finds recent videos from a list of channels and can fetch their transcripts
-- ✅ **Transcript service**: gets the plain-text transcript of any video from its video ID
-- ⬜ Blog scraper (OpenAI, Anthropic, …)
+- ✅ **Video transcripts**: get the plain-text transcript of any video from its video ID (part of the YouTube scraper)
+- ⬜ Blog scraper (OpenAI, Anthropic)
 - ⬜ Database (Postgres running in Docker)
 - ⬜ AI agent: summaries and daily digest with Claude
 - ⬜ Email delivery
@@ -74,6 +74,9 @@ uv run python -m app.scrapers.youtube --hours 168
 # Also download each video's transcript
 uv run python -m app.scrapers.youtube --transcripts
 
+# Print the transcript of one video (see "Getting a video's transcript" below)
+uv run python -m app.scrapers.youtube --video 8Goad9DKtM0
+
 # Show all options
 uv run python -m app.scrapers.youtube --help
 ```
@@ -110,22 +113,44 @@ youtube:
 
 If a channel can't be found (for example, a typo in the handle), the scraper prints `skipping <channel>: ...` and carries on with the others.
 
-### How the scraper works
+### Using the scraper from your own code
 
-All the code is in `app/scrapers/youtube.py`, split into small functions:
+All the YouTube code is in one class, `YouTubeScraper`, in `app/scrapers/youtube.py`:
 
-| Function | What it does |
+```python
+from app.scrapers.youtube import YouTubeScraper
+
+with YouTubeScraper() as scraper:                     # uses the channels in sources.yaml
+    videos = scraper.fetch_recent_videos(hours=24)    # list of ChannelVideo objects
+    for video in videos:
+        print(video.title, video.url)
+```
+
+Use it with `with`, as above, so the network connection is closed when you're done. To use different channels than `sources.yaml`, pass them in: `YouTubeScraper(channels=["@OpenAI"])`.
+
+| Method | What it does |
 |---|---|
-| `resolve_channel_id` | Turns a handle or URL into the channel ID |
-| `get_latest_videos` | Reads the channel's RSS feed and keeps the videos published within the last N hours |
-| `get_transcript` | Downloads a video's transcript as plain text, using the [`youtube-transcript-api`](https://pypi.org/project/youtube-transcript-api/) package; returns nothing if there isn't one |
-| `fetch_recent_videos` | Runs all of the above for every channel |
+| `resolve_channel_id(channel)` | Turns a handle or URL into the channel ID |
+| `get_latest_videos(channel_id, hours)` | Reads the channel's RSS feed and keeps the videos published within the last N hours |
+| `get_transcript(video_id)` | Downloads one video's transcript and returns it as a `Transcript` (see below) |
+| `fetch_recent_videos(hours, with_transcripts)` | Runs all of the above for every channel; a channel or transcript that fails is skipped, not fatal |
+
+### The data models
+
+The scraper returns [Pydantic](https://docs.pydantic.dev/) models, so the shape of the data is always clear and checked:
+
+| Model | Fields |
+|---|---|
+| `ChannelVideo` | `video_id`, `title`, `url`, `channel_id`, `channel_name`, `published_at` (in UTC), `description`, `transcript` |
+| `Transcript` | `text`: the whole transcript as plain text, one caption line per line |
+
+A video's `transcript` is `None` unless you asked for transcripts (or that video had none). To turn a model into a plain dictionary, for example before saving it, use `video.model_dump()`.
 
 ---
 
 ## Usage: getting a video's transcript
 
-The transcript service takes one YouTube video ID and prints that video's transcript as plain text. It lives in `app/services/youtube_transcript.py`.
+The scraper can also fetch the transcript of any single video, as plain text, from its video ID.
 
 **What's a video ID?** It's the 11 characters after `watch?v=` in a video's URL:
 
@@ -136,7 +161,7 @@ https://www.youtube.com/watch?v=8Goad9DKtM0   →   8Goad9DKtM0
 Run it from the project's root folder:
 
 ```bash
-uv run python -m app.services.youtube_transcript 8Goad9DKtM0
+uv run python -m app.scrapers.youtube --video 8Goad9DKtM0
 ```
 
 Example output (the first few lines):
@@ -152,10 +177,11 @@ Is this request about billing,
 ### Using it from your own code
 
 ```python
-from app.services.youtube_transcript import get_transcript
+from app.scrapers.youtube import YouTubeScraper
 
-text = get_transcript("8Goad9DKtM0")
-print(text)
+with YouTubeScraper() as scraper:
+    transcript = scraper.get_transcript("8Goad9DKtM0")   # a Transcript model
+print(transcript.text)
 ```
 
 `get_transcript` uses the [`youtube-transcript-api`](https://pypi.org/project/youtube-transcript-api/) package and fetches the English transcript by default. If a video has no transcript, it raises an error instead of returning text, so your code can decide what to do. Common errors:
@@ -175,11 +201,10 @@ print(text)
 ai-news-aggregator/
 ├── app/
 │   ├── scrapers/
-│   │   └── youtube.py      # YouTube scraper (working)
+│   │   └── youtube.py      # YouTubeScraper: recent videos and transcripts (working)
 │   ├── sources.yaml        # the list of YouTube channels to follow
 │   ├── db/                 # (planned) database models and setup
-│   ├── services/           # the daily pipeline: collect, summarise, digest
-│   │   └── youtube_transcript.py  # transcript of a video by its ID (working)
+│   ├── services/           # (planned) the daily pipeline: collect, summarise, digest
 │   ├── prompts/            # (planned) prompts for the AI agent
 │   └── mailer/
 │       └── templates/      # (planned) email sending and the digest's email template
@@ -192,7 +217,7 @@ ai-news-aggregator/
 ## Known limitations
 
 - **Only the 15 newest videos.** YouTube's RSS feed lists a channel's 15 most recent uploads. For a daily run that's plenty, but with a long look-back window (`--hours 168` or more) a busy channel can have older videos missing.
-- **Transcript rate limits.** YouTube blocks transcript requests if you make too many in a short time, and you'll see `no transcript for <id>: IpBlocked`. The block usually lifts after a few hours. Avoid using `--transcripts` with a long look-back window. The same limit applies to the transcript service. Servers in the cloud get blocked more often than home connections.
+- **Transcript rate limits.** YouTube blocks transcript requests if you make too many in a short time, and you'll see `no transcript for <id>: IpBlocked`. The block usually lifts after a few hours. Avoid using `--transcripts` with a long look-back window. The same limit applies to `--video` and `get_transcript`. Servers in the cloud get blocked more often than home connections.
 - **Some transcripts aren't useful.** A video with only music comes back as `[music] [music] …`.
 - **YouTube Shorts are included.** Their links contain `/shorts/`.
 
