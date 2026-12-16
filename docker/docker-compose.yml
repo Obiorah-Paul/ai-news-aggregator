@@ -1,0 +1,31 @@
+# Local Postgres database for the AI news aggregator. Run these from inside the docker/ folder:
+#
+#   docker compose up -d      # start it in the background
+#   docker compose ps         # check it's running ("healthy")
+#   docker compose down       # stop it (the data is kept)
+#   docker compose down -v    # stop it AND delete all data
+#
+# Settings come from docker/.env (copy .env.example to .env in this folder); the app reads the
+# same file. The values after ":-" are used if .env is missing.
+name: ai-news-aggregator
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: ai-news-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ai_news}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ai_news_password}
+      POSTGRES_DB: ${POSTGRES_DB:-ai_news}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data # keeps the data when the container stops
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata:

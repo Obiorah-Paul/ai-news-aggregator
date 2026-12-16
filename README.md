@@ -7,7 +7,7 @@ A Python project that collects the latest AI news in one place. Every day it wil
 3. use Claude (Anthropic's AI model) to summarise each item and write a short daily digest, tailored to the topics you care about;
 4. email that digest to you, with a link to every original source.
 
-The project is being built step by step. Right now the **YouTube**, **OpenAI** and **Anthropic** scrapers work, and `main.py` runs them all at once; the other parts are planned (see [Project status](#project-status)).
+The project is being built step by step. Right now the **YouTube**, **OpenAI** and **Anthropic** scrapers work, and `main.py` runs them all at once and saves the results in a **Postgres database**; the other parts are planned (see [Project status](#project-status)).
 
 ---
 
@@ -22,7 +22,7 @@ Collect  ──►  Store  ──►  Summarise  ──►  Digest  ──►  E
 | Step | What happens | Status |
 |---|---|---|
 | Collect | Find new YouTube videos and blog posts from the last 24 hours | YouTube ✅ · OpenAI ✅ · Anthropic ✅ |
-| Store | Save sources and articles in a Postgres database | ⬜ planned |
+| Store | Save videos and articles in a Postgres database | ✅ |
 | Summarise | Write a short summary of each new article | ⬜ planned |
 | Digest | Pick the most relevant items and write the daily digest | ⬜ planned |
 | Email | Send the digest to your inbox | ⬜ planned |
@@ -34,8 +34,9 @@ Collect  ──►  Store  ──►  Summarise  ──►  Digest  ──►  E
 - ✅ **OpenAI news scraper**: finds recent posts on [openai.com/news](https://openai.com/news) through its RSS feed (title, link, date, description, category)
 - ✅ **Article to Markdown**: turn any OpenAI post's web page into Markdown text, with [Docling](https://github.com/docling-project/docling)
 - ✅ **Anthropic scraper**: finds recent posts from Anthropic's News, Engineering and Research pages, reading the community RSS feeds and anthropic.com side by side, and their full text as Markdown
-- ✅ **Runner**: `uv run python main.py` runs every scraper for the last 24 hours (or `--hours N`), lists everything new, and fetches the YouTube transcripts
-- ⬜ Database (Postgres running in Docker)
+- ✅ **Runner**: `uv run python main.py` runs every scraper for the last 24 hours (or `--hours N`), fetches the YouTube transcripts, and saves everything in the database
+- ✅ **Database**: Postgres running in Docker, with a table per source and a repository to read and write them
+- ⬜ Content step: fetch missing transcripts and article text for stored items, retrying ones that failed
 - ⬜ AI agent: summaries and daily digest with Claude
 - ⬜ Email delivery
 - ⬜ Daily schedule on Render
@@ -49,7 +50,7 @@ Collect  ──►  Store  ──►  Summarise  ──►  Digest  ──►  E
   ```bash
   curl -LsSf https://astral.sh/uv/install.sh | sh
   ```
-- **Docker** (later): it will run the database. It isn't needed yet.
+- **[Docker Desktop](https://www.docker.com/products/docker-desktop/)**: it runs the Postgres database. Open it before starting the database.
 
 ## Getting started
 
@@ -59,13 +60,119 @@ cd ai-news-aggregator
 uv sync
 ```
 
-`uv sync` creates a virtual environment in `.venv/` and installs every package listed in `pyproject.toml`. That's all the setup needed for now.
+`uv sync` creates a virtual environment in `.venv/` and installs every package listed in `pyproject.toml`.
+
+Then set up the database (Docker Desktop must be open):
+
+```bash
+# 1. Create your settings file from the example (in the docker/ folder)
+cp docker/.env.example docker/.env
+
+# 2. Start Postgres in the background
+cd docker && docker compose up -d && cd ..
+
+# 3. Create the tables
+uv run python -m app.database.create_tables
+```
+
+Step 3 should print `Tables ready in 'ai_news' on localhost:5432: anthropic_articles, openai_articles, youtube_videos`. See [The database](#the-database) for more.
+
+---
+
+## The database
+
+The project stores everything in a **Postgres** database that runs in a Docker container on your own computer. Nothing outside the project is needed.
+
+### Settings
+
+The database's name, user and password live in `docker/.env`, which you create by copying `docker/.env.example`. Both Docker (to create the database) and the app (to connect to it) read that same file, so they always agree. `docker/.env` is in `.gitignore`, so it's never committed.
+
+| Setting | Default |
+|---|---|
+| `POSTGRES_USER` | `ai_news` |
+| `POSTGRES_PASSWORD` | `ai_news_password` |
+| `POSTGRES_DB` | `ai_news` |
+| `POSTGRES_HOST` | `localhost` |
+| `POSTGRES_PORT` | `5432` |
+
+### Starting and stopping
+
+Run these from inside the `docker/` folder:
+
+```bash
+docker compose up -d      # start the database in the background
+docker compose ps         # check it's running: the status should say "healthy"
+docker compose down       # stop it (your data is kept)
+docker compose down -v    # stop it AND delete all the data
+```
+
+The data is kept in a Docker volume (`ai-news-aggregator_pgdata`), so it survives restarts.
+
+### Tables
+
+One table per source. `uv run python -m app.database.create_tables` creates them; running it again is safe (existing tables are left alone).
+
+| Table | One row per | Duplicates spotted by |
+|---|---|---|
+| `youtube_videos` | YouTube video | `video_id` |
+| `openai_articles` | OpenAI post | `url` |
+| `anthropic_articles` | Anthropic post | `url` |
+
+Each table has the same fields as its scraper's model (see the scraper sections below), plus:
+
+| Column | What it holds |
+|---|---|
+| `id` | A number the database gives each row |
+| `content` | The full text: a video's transcript, or an article's Markdown. Empty until it has been fetched |
+| `content_attempts` | How many times fetching the content has been tried (for the planned content step) |
+| `created_at` | When the row was saved |
+
+**Why `content` can be empty:** saving an item and fetching its full text are two separate steps. Saving is quick and rarely fails. Fetching the text is slow and can fail (YouTube rate limits, captions that aren't ready yet), so a planned content step will fill in the empty ones later and retry failures, up to 3 attempts. For now, YouTube transcripts are fetched during the run, so videos usually arrive with their `content` already filled in.
+
+### Reading and writing from code: the repository
+
+All database access goes through one class, `Repository`, in `app/database/repository.py`:
+
+```python
+from app.database.connection import SessionLocal
+from app.database.models import OpenAIArticleRecord
+from app.database.repository import Repository
+
+with SessionLocal() as session:
+    repo = Repository(session)
+    recent = repo.list_recent(OpenAIArticleRecord, hours=24)
+    for article in recent:
+        print(article.title, article.url)
+```
+
+| Method | What it does |
+|---|---|
+| `save_youtube_videos(videos)` | Saves scraped videos; returns how many were new |
+| `save_openai_articles(articles)` | Saves scraped OpenAI posts; returns how many were new |
+| `save_anthropic_articles(articles)` | Saves scraped Anthropic posts; returns how many were new |
+| `get(Table, id)` | One row by its `id` |
+| `list_recent(Table, hours)` | Rows published in the last N hours, newest first |
+| `list_without_content(Table)` | Rows whose `content` is still empty (and that haven't failed 3 times) |
+| `set_content(row, text)` | Saves a row's content and counts the attempt (pass `None` for a failed attempt) |
+| `delete(row)` | Deletes a row |
+
+`Table` is one of `YouTubeVideoRecord`, `OpenAIArticleRecord` or `AnthropicArticleRecord` from `app/database/models.py`. The save methods skip items that are already stored, so saving the same item twice is harmless.
+
+### Looking inside the database
+
+To open a SQL prompt inside the container:
+
+```bash
+docker exec -it ai-news-postgres psql -U ai_news -d ai_news
+```
+
+Then, for example, `SELECT title, published_at FROM openai_articles ORDER BY published_at DESC LIMIT 5;`. Type `\q` to leave.
 
 ---
 
 ## Usage: running everything at once
 
-`main.py` runs every scraper in one go and lists everything new:
+`main.py` runs every scraper in one go, saves the results in the database, and lists them. The database must be running and its tables created (see [Getting started](#getting-started)).
 
 ```bash
 # Everything from the last 24 hours (the default)
@@ -86,8 +193,11 @@ Last 24 hours:
 - Anthropic | Advancing the Model Hardware Standard with Arm
   https://www.anthropic.com/news/model-hardware-standard-arm
 
-Total: 11 YouTube, 2 OpenAI, 6 Anthropic
+Found: 11 YouTube, 2 OpenAI, 6 Anthropic
+New in the database: 11 YouTube, 2 OpenAI, 6 Anthropic
 ```
+
+"Found" is what the scrapers returned; "New in the database" is how many of those weren't stored yet. Run it twice in a row and the second run shows `New in the database: 0 …`, because everything is already saved.
 
 **Where things are set:**
 
@@ -97,7 +207,7 @@ Total: 11 YouTube, 2 OpenAI, 6 Anthropic
 | OpenAI and Anthropic sources | Fixed inside their scrapers; nothing to set |
 | How far back to look | `DEFAULT_HOURS = 24` in `app/runner.py`, or `--hours` for a single run |
 
-If one scraper fails (for example, a site is down), the runner prints `[runner] OpenAI failed: …` and carries on with the others. Each run also downloads the transcript of every new YouTube video (`with_transcripts=True` in `app/runner.py`); a video without one keeps `transcript = None`. To skip transcripts, for example if YouTube is blocking you, set it to `False`. Full article text for OpenAI and Anthropic isn't fetched yet; that comes with the database step, so each article is only fetched once.
+If one scraper fails (for example, a site is down), the runner prints `[runner] OpenAI failed: …` and carries on with the others. Each run also downloads the transcript of every new YouTube video (`with_transcripts=True` in `app/runner.py`); a video without one keeps `transcript = None`. To skip transcripts, for example if YouTube is blocking you, set it to `False`. Full article text for OpenAI and Anthropic isn't fetched during a run; the planned content step will fill it in for stored articles, so each article is only fetched once.
 
 From your own code:
 
@@ -108,6 +218,7 @@ result = run(hours=24)        # a RunResult (Pydantic model)
 result.youtube                # list of ChannelVideo
 result.openai                 # list of OpenAIArticle
 result.anthropic              # list of AnthropicArticle
+result.new                    # how many were new to the database, e.g. {"youtube": 3, "openai": 0, "anthropic": 1}
 ```
 
 ---
@@ -417,15 +528,22 @@ ai-news-aggregator/
 │   │   ├── youtube.py      # YouTubeScraper: recent videos and transcripts (working)
 │   │   ├── openai.py       # OpenAIScraper: recent posts from openai.com/news, and their text as Markdown (working)
 │   │   └── anthropic.py    # AnthropicScraper: recent News, Engineering and Research posts, from the feeds and the website, and their text as Markdown (working)
-│   ├── runner.py           # run(): runs every scraper and collects the results (working)
+│   ├── database/
+│   │   ├── connection.py   # reads docker/.env and connects to Postgres
+│   │   ├── models.py       # the tables: youtube_videos, openai_articles, anthropic_articles
+│   │   ├── create_tables.py  # creates the tables (run once)
+│   │   └── repository.py   # Repository: save, read, update and delete rows
+│   ├── runner.py           # run(): runs every scraper and saves the results in the database (working)
 │   ├── sources.yaml        # the list of YouTube channels to follow
-│   ├── db/                 # (planned) database models and setup
 │   ├── services/           # (planned) the daily pipeline: collect, summarise, digest
 │   ├── prompts/            # (planned) prompts for the AI agent
 │   └── mailer/
 │       └── templates/      # (planned) email sending and the digest's email template
-├── docker/                 # (planned) Docker setup for the Postgres database
-├── main.py                 # the entry point: runs everything (for now, all scrapers)
+├── docker/
+│   ├── docker-compose.yml  # the Postgres database container
+│   ├── .env.example        # example database settings: copy to docker/.env
+│   └── .env                # your settings (you create it; never committed)
+├── main.py                 # the entry point: runs everything (for now, scrape and save)
 ├── pyproject.toml          # project settings and package list
 └── uv.lock                 # exact package versions, managed by uv
 ```
@@ -443,10 +561,11 @@ ai-news-aggregator/
 
 ## Roadmap
 
-1. **Database**: a Postgres database running in a Docker container inside the project, with tables for sources, articles and digests.
+1. **Content step**: for stored items with no `content`, fetch the transcript or the article's Markdown, retrying failures up to 3 times. Then the runner can stop fetching transcripts during the scrape.
 2. **AI agent** (`app/agent/`): Claude summarises each new article, then writes the daily digest. A system prompt describes your interests, so the digest leads with what matters to you.
 3. **Email**: send the digest to your inbox through Gmail.
-4. **Deployment**: run the whole pipeline once a day on [Render](https://render.com).
+4. **Digests table**: keep a record of each digest sent.
+5. **Deployment**: run the whole pipeline once a day on [Render](https://render.com).
 
 ---
 
