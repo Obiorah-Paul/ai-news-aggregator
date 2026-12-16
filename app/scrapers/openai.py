@@ -4,11 +4,14 @@ The feed holds every post (1,400+) with a title, link, publish date, a one-line
 description and sometimes a category tag. It does NOT contain the article body.
 
 Use it from code:
-    articles = OpenAIScraper().get_articles(hours=24)
+    scraper = OpenAIScraper()
+    articles = scraper.get_articles(hours=24)
+    markdown = scraper.get_article_markdown(articles[0].url)
 
 Or from the repo root:
     uv run python -m app.scrapers.openai              # last 24 hours
     uv run python -m app.scrapers.openai --hours 168  # last 7 days
+    uv run python -m app.scrapers.openai --url https://openai.com/index/enterprise-ai-in-2027
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 
 import feedparser
 import httpx
+from docling.document_converter import DocumentConverter
 from pydantic import BaseModel
 
 FEED_URL = "https://openai.com/news/rss.xml"
@@ -35,6 +39,13 @@ class OpenAIArticle(BaseModel):
 
 
 class OpenAIScraper:
+    def __init__(self) -> None:
+        self._converter = DocumentConverter()
+
+    def get_article_markdown(self, url: str) -> str:
+        """Downloads the page at ``url`` and returns its content as Markdown."""
+        return self._converter.convert(url).document.export_to_markdown()
+
     def get_articles(self, hours: float = 24) -> list[OpenAIArticle]:
         """Returns the articles published within the last ``hours``, newest first."""
         response = httpx.get(
@@ -67,9 +78,15 @@ class OpenAIScraper:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Fetch recent posts from openai.com/news")
     parser.add_argument("--hours", type=float, default=24, help="look-back window (default 24)")
+    parser.add_argument("--url", help="print one article's content as Markdown and exit")
     args = parser.parse_args()
 
-    articles = OpenAIScraper().get_articles(hours=args.hours)
+    scraper = OpenAIScraper()
+    if args.url:
+        print(scraper.get_article_markdown(args.url))
+        return
+
+    articles = scraper.get_articles(hours=args.hours)
     print(f"{len(articles)} article(s) in the last {args.hours:g} hours\n")
     for article in articles:
         print(f"- {article.published_at:%Y-%m-%d %H:%M} UTC | {article.category or '-'} | {article.title}")
