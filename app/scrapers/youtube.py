@@ -220,8 +220,5 @@ def main() -> None:
                 print("  transcript: not available")
 
 
-if _name_ == "_main_":
-    scraper = YouTubeScraper()
-    transcripts: Transcript = scraper.get_transcript("8Goad9DKtM0")
-    print(transcripts.text)
-    channel_videos = List[ChannelVideo] = scraper.scrape_channel("UCXZCJLdBC09xxGZ6gcdrc6A", hours=24)
+if __name__ == "__main__":
+    main()

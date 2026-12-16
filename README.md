@@ -7,7 +7,7 @@ A Python project that collects the latest AI news in one place. Every day it wil
 3. use Claude (Anthropic's AI model) to summarise each item and write a short daily digest, tailored to the topics you care about;
 4. email that digest to you, with a link to every original source.
 
-The project is being built step by step. Right now the **YouTube scraper** (including transcripts), the **OpenAI news scraper** and the **Anthropic scraper** work; the other parts are planned (see [Project status](#project-status)).
+The project is being built step by step. Right now the **YouTube**, **OpenAI** and **Anthropic** scrapers work, and `main.py` runs them all at once; the other parts are planned (see [Project status](#project-status)).
 
 ---
 
@@ -34,6 +34,7 @@ Collect  ──►  Store  ──►  Summarise  ──►  Digest  ──►  E
 - ✅ **OpenAI news scraper**: finds recent posts on [openai.com/news](https://openai.com/news) through its RSS feed (title, link, date, description, category)
 - ✅ **Article to Markdown**: turn any OpenAI post's web page into Markdown text, with [Docling](https://github.com/docling-project/docling)
 - ✅ **Anthropic scraper**: finds recent posts from Anthropic's News, Engineering and Research pages, reading the community RSS feeds and anthropic.com side by side, and their full text as Markdown
+- ✅ **Runner**: `uv run python main.py` runs every scraper for the last 24 hours (or `--hours N`), lists everything new, and fetches the YouTube transcripts
 - ⬜ Database (Postgres running in Docker)
 - ⬜ AI agent: summaries and daily digest with Claude
 - ⬜ Email delivery
@@ -59,6 +60,55 @@ uv sync
 ```
 
 `uv sync` creates a virtual environment in `.venv/` and installs every package listed in `pyproject.toml`. That's all the setup needed for now.
+
+---
+
+## Usage: running everything at once
+
+`main.py` runs every scraper in one go and lists everything new:
+
+```bash
+# Everything from the last 24 hours (the default)
+uv run python main.py
+
+# A different look-back window, in hours
+uv run python main.py --hours 48
+```
+
+Example output (shortened):
+
+```
+Last 24 hours:
+- YouTube   | Google DeepMind | Proving passive 3D quantum memory with Gemini 4 and Lean
+  https://www.youtube.com/watch?v=gDcIGyv1BKI
+- OpenAI    | How Brex is testing Daybreak to speed up security reviews
+  https://openai.com/business/customer-stories/brex-daybreak-security-reviews
+- Anthropic | Advancing the Model Hardware Standard with Arm
+  https://www.anthropic.com/news/model-hardware-standard-arm
+
+Total: 11 YouTube, 2 OpenAI, 6 Anthropic
+```
+
+**Where things are set:**
+
+| What | Where |
+|---|---|
+| Which YouTube channels to follow | `app/sources.yaml` (see [Adding or removing channels](#adding-or-removing-channels)) |
+| OpenAI and Anthropic sources | Fixed inside their scrapers; nothing to set |
+| How far back to look | `DEFAULT_HOURS = 24` in `app/runner.py`, or `--hours` for a single run |
+
+If one scraper fails (for example, a site is down), the runner prints `[runner] OpenAI failed: …` and carries on with the others. Each run also downloads the transcript of every new YouTube video (`with_transcripts=True` in `app/runner.py`); a video without one keeps `transcript = None`. To skip transcripts, for example if YouTube is blocking you, set it to `False`. Full article text for OpenAI and Anthropic isn't fetched yet; that comes with the database step, so each article is only fetched once.
+
+From your own code:
+
+```python
+from app.runner import run
+
+result = run(hours=24)        # a RunResult (Pydantic model)
+result.youtube                # list of ChannelVideo
+result.openai                 # list of OpenAIArticle
+result.anthropic              # list of AnthropicArticle
+```
 
 ---
 
@@ -367,6 +417,7 @@ ai-news-aggregator/
 │   │   ├── youtube.py      # YouTubeScraper: recent videos and transcripts (working)
 │   │   ├── openai.py       # OpenAIScraper: recent posts from openai.com/news, and their text as Markdown (working)
 │   │   └── anthropic.py    # AnthropicScraper: recent News, Engineering and Research posts, from the feeds and the website, and their text as Markdown (working)
+│   ├── runner.py           # run(): runs every scraper and collects the results (working)
 │   ├── sources.yaml        # the list of YouTube channels to follow
 │   ├── db/                 # (planned) database models and setup
 │   ├── services/           # (planned) the daily pipeline: collect, summarise, digest
@@ -374,7 +425,7 @@ ai-news-aggregator/
 │   └── mailer/
 │       └── templates/      # (planned) email sending and the digest's email template
 ├── docker/                 # (planned) Docker setup for the Postgres database
-├── main.py                 # (planned) one entry point that runs the whole pipeline
+├── main.py                 # the entry point: runs everything (for now, all scrapers)
 ├── pyproject.toml          # project settings and package list
 └── uv.lock                 # exact package versions, managed by uv
 ```
